@@ -41,8 +41,8 @@
   },
   "dependencies": {
     "@digitaldefiance/bzip2-wasm": "^1.1.1",
-    "@reticulum/core": "^0.10.0",
-    "@reticulum/node": "^0.10.0",
+    "@reticulum/core": "^0.11.0",
+    "@reticulum/node": "^0.11.0",
     "ink": "^8.0.0",
     "marked": "^15.0.12",
     "marked-terminal": "^7.3.0",

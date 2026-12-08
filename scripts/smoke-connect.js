@@ -7,6 +7,7 @@
  */
 
 import { fromHex } from "@reticulum/core";
+import { stopNodeStamper } from "@reticulum/node";
 import { cacheDirectory, rnsEndpoint } from "../src/config.js";
 import { identityHashHex, loadPrimaryIdentity } from "../src/identity.js";
 import { formatTimestamp } from "../src/markdown.js";
@@ -58,4 +59,5 @@ try {
 } finally {
   await client.close();
   await rns.stop();
+  await stopNodeStamper();
 }

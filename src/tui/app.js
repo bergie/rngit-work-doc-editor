@@ -7,6 +7,7 @@
  */
 
 import { fromHex } from "@reticulum/core";
+import { stopNodeStamper } from "@reticulum/node";
 import { Box, render, Text, useApp, useInput, useStdout } from "ink";
 import {
   createElement as h,
@@ -138,7 +139,7 @@ function createSession() {
       return client;
     },
 
-    /** Tears down the link and the Reticulum stack. */
+    /** Tears down the links, the Reticulum stack and the stamp worker. */
     async shutdown() {
       for (const client of session.clients.values()) {
         await client.close();
@@ -148,6 +149,9 @@ function createSession() {
         await session.rns.stop();
         session.rns = null;
       }
+      // Release the fast stamp worker; the TUI process should not leave
+      // worker threads hanging around past the stack shutdown.
+      await stopNodeStamper();
     },
   };
   return session;

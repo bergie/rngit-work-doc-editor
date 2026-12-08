@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+
+- Update `@reticulum/core` and `@reticulum/node` to 0.11.0, aligning with the RNS 1.6.2 enforcement rollout: `ALWAYS_STAMP_LINK_REQUESTS` is now on (a link request is stamped even when the destination announced no explicit cost — unstamped requests are rejected by enforcing responders, which previously surfaced as a silent link-establishment timeout), and stamp validation/enforcement defaults match upstream.
+
+### Added
+
+- `RNGIT_LINK_STAMP_TIMEOUT_MS` (default 600 s): max time to mine a stamped link-request key when the node requires one (RNS 1.6). The reference rngit server config suggests `link_cost = 18.0` ≈ 2^18 key trials per link request, and mining time is exponentially distributed, so the budget must cover the tail on slow devices (phones, single-board computers), not the mean.
+
+### Fixed
+
+- Connect timeouts against nodes enforcing RNS 1.6.2 stamps: the client now installs `@reticulum/node`'s fast `node:crypto` stamp engine (instead of the WebCrypto default) so stamped path requests and announces mine quickly, the link-stamp mining budget is applied to `Transport.LINK_STAMP_TIMEOUT` instead of the core 15 s default, and when link-stamp mining fails or times out (`Link.STAMP_FAILURE`) the error names the announced cost, the implied work and both remedies (raise `RNGIT_LINK_STAMP_TIMEOUT_MS`, or have the node admin lower the rngit server's `link_cost`) instead of surfacing the raw internal error. A stamp failure no longer triggers the stale-path retry, which would have doubled the wait.
+- The stamp worker is released on TUI shutdown and after the smoke check, so short-lived processes do not leave worker threads hanging around.
+
 ## [0.4.0] - 2026-11-24
 
 ### Changed

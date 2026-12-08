@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MsgPack } from "@reticulum/core";
+import { fromHex, MsgPack } from "@reticulum/core";
+import { linkStampTimeoutMs } from "../src/config.js";
 import {
   buildRequest,
   parseResponse,
+  StampTimeoutError,
   Status,
+  stampFailureMessage,
   statusLabel,
+  WorkClient,
   WorkError,
 } from "../src/work-client.js";
 
@@ -69,4 +73,72 @@ test("parseResponse falls back to the status label without a message", () => {
 test("parseResponse rejects non-blob responses", () => {
   assert.throws(() => parseResponse(null), /Unexpected response/);
   assert.throws(() => parseResponse("nope"), /Unexpected response/);
+});
+
+test("stamp failure message names the cost and both remedies", () => {
+  const msg = stampFailureMessage(18, 600000);
+  assert.match(msg, /cost 18/);
+  assert.match(msg, /262k key trials/);
+  assert.match(msg, /600s budget/);
+  assert.match(msg, /RNGIT_LINK_STAMP_TIMEOUT_MS/);
+  assert.match(msg, /link_cost/);
+  // Unknown announced cost falls back to the RNS default requirement (12.5).
+  const fallback = stampFailureMessage(null, 300000);
+  assert.match(fallback, /cost 12\.5/);
+  assert.match(fallback, /300s budget/);
+});
+
+test("StampTimeoutError carries its name for non-retry classification", () => {
+  const err = new StampTimeoutError("mining failed");
+  assert.ok(err instanceof Error);
+  assert.equal(err.name, "StampTimeoutError");
+  assert.equal(err.message, "mining failed");
+});
+
+test("link stamp budget defaults to 600 s and reads the env override", () => {
+  // Must cover the exponential mining tail on slow devices (e.g. a 2^18
+  // keystamp at a few thousand trials/s on a phone).
+  const saved = process.env.RNGIT_LINK_STAMP_TIMEOUT_MS;
+  try {
+    delete process.env.RNGIT_LINK_STAMP_TIMEOUT_MS;
+    assert.equal(linkStampTimeoutMs(), 600000);
+    process.env.RNGIT_LINK_STAMP_TIMEOUT_MS = "60000";
+    assert.equal(linkStampTimeoutMs(), 60000);
+  } finally {
+    if (saved === undefined) {
+      delete process.env.RNGIT_LINK_STAMP_TIMEOUT_MS;
+    } else {
+      process.env.RNGIT_LINK_STAMP_TIMEOUT_MS = saved;
+    }
+  }
+});
+
+test("WorkClient carries the link stamp budget", () => {
+  const client = new WorkClient({
+    rns: /** @type {any} */ ({}),
+    identity: /** @type {any} */ ({}),
+    targetHash: fromHex("a".repeat(32)),
+    group: "g",
+    repo: "r",
+    linkStampTimeoutMs: 42000,
+  });
+  assert.equal(client.linkStampTimeoutMs, 42000);
+  const saved = process.env.RNGIT_LINK_STAMP_TIMEOUT_MS;
+  try {
+    delete process.env.RNGIT_LINK_STAMP_TIMEOUT_MS;
+    const defaults = new WorkClient({
+      rns: /** @type {any} */ ({}),
+      identity: /** @type {any} */ ({}),
+      targetHash: fromHex("b".repeat(32)),
+      group: "g",
+      repo: "r",
+    });
+    assert.equal(defaults.linkStampTimeoutMs, 600000);
+  } finally {
+    if (saved === undefined) {
+      delete process.env.RNGIT_LINK_STAMP_TIMEOUT_MS;
+    } else {
+      process.env.RNGIT_LINK_STAMP_TIMEOUT_MS = saved;
+    }
+  }
 });

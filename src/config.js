@@ -82,3 +82,16 @@ export const PATH_TIMEOUT_MS = 30000;
 
 /** Per-request response timeout. */
 export const REQUEST_TIMEOUT_MS = 120000;
+
+/**
+ * Max time to mine a stamped link-request key when the node requires one
+ * (RNS 1.6). The reference rngit server config suggests `link_cost = 18.0`,
+ * so under RNS 1.6.2 enforcement every link request must mine ~2^18 key
+ * trials (fast on a desktop, minutes on phones and single-board devices).
+ * The budget must cover the exponential mining tail on the slowest device,
+ * not the mean.
+ * @returns {number}
+ */
+export function linkStampTimeoutMs() {
+  return Number(process.env.RNGIT_LINK_STAMP_TIMEOUT_MS ?? 600000);
+}

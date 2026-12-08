@@ -42,10 +42,12 @@ import {
   FileStorageAdapter,
   LocalClientInterface,
   TCPClientInterface,
+  useNodeStamper,
 } from "@reticulum/node";
 import { createBz2 } from "./bz2.js";
 import {
   ASPECT,
+  linkStampTimeoutMs as defaultLinkStampTimeoutMs,
   IDX_REPOSITORY,
   PATH_WORK,
   REQUEST_TIMEOUT_MS,
@@ -80,6 +82,49 @@ export class ConfigError extends Error {
     super(message);
     this.name = "ConfigError";
   }
+}
+
+/** Thrown when link-request stamp mining fails or times out (RNS 1.6).
+ * Callers must not retry link establishment on this: re-mining against the
+ * same announced cost only doubles the wait. */
+export class StampTimeoutError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = "StampTimeoutError";
+  }
+}
+
+/** RNS default link-request stamp requirement (`Transport.LR_COST`), applied
+ * when the destination announced no explicit cost. */
+const DEFAULT_FALLBACK_COST = 12.5;
+
+/**
+ * Builds the actionable error for a failed/timed-out link stamp mining run
+ * (`Link.STAMP_FAILURE` from `@reticulum/core`). Under RNS 1.6.2 enforcement
+ * this is the dominant connect failure mode against nodes with elevated
+ * announced `link_cost`, so the message names the cost, the implied work and
+ * both remedies (raise the client budget, or lower the server cost).
+ * @param {number|null} linkCost - Cost announced by the destination (null =
+ *   unknown; the RNS default requirement of 12.5 applies).
+ * @param {number} budgetMs - Mining budget that was in effect.
+ * @returns {string}
+ */
+export function stampFailureMessage(linkCost, budgetMs) {
+  const cost = typeof linkCost === "number" ? linkCost : DEFAULT_FALLBACK_COST;
+  const trials = Math.round(2 ** cost);
+  const trialsLabel =
+    trials >= 1_000_000
+      ? `${(trials / 1_000_000).toFixed(1)}M`
+      : `${Math.round(trials / 1000)}k`;
+  const budget = Math.round(budgetMs / 1000);
+  return (
+    `Link establishment failed: the node requires a proof-of-work stamped ` +
+    `link request (announced cost ${cost} ≈ ${trialsLabel} key trials per ` +
+    `link) and mining did not finish within the ${budget}s budget ` +
+    `(Link.STAMP_FAILURE). Raise RNGIT_LINK_STAMP_TIMEOUT_MS, or ask the ` +
+    `node admin to lower the rngit server's \`link_cost\`.`
+  );
 }
 
 /**
@@ -164,6 +209,11 @@ export function parseResponse(response) {
  * @returns {Promise<RnsWithBz2>}
  */
 export async function createReticulum({ cacheDir, rnsHost, rnsPort }) {
+  // Prefer the fast node:crypto stamp engine over the WebCrypto default so
+  // stamped path requests and announces mine quickly; falls back silently
+  // to the core engine when workers are unavailable.
+  // biome-ignore lint/correctness/useHookAtTopLevel: not a React hook, it installs the node:crypto stamp engine
+  useNodeStamper();
   const bz2 = await createBz2();
   const rns = new Reticulum({
     storageAdapter: new FileStorageAdapter(cacheDir),
@@ -209,6 +259,10 @@ export class WorkClient {
    * @param {string} options.repo - Repository name (second URL segment).
    * @param {number} [options.pathTimeoutMs=30000]
    * @param {number} [options.requestTimeoutMs=120000]
+   * @param {number} [options.linkStampTimeoutMs] - Max time to mine the stamped
+   *   ephemeral link-request key when the destination requires one (RNS 1.6).
+   *   Must cover the exponential mining tail on the slowest device. Defaults
+   *   to `RNGIT_LINK_STAMP_TIMEOUT_MS` (600000).
    * @param {number} [options.identifyDelayMs=150]
    */
   constructor(options) {
@@ -226,6 +280,8 @@ export class WorkClient {
     this.repoPath = `${options.group}/${options.repo}`;
     this.pathTimeoutMs = options.pathTimeoutMs ?? 30000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+    this.linkStampTimeoutMs =
+      options.linkStampTimeoutMs ?? defaultLinkStampTimeoutMs();
     this.identifyDelayMs = options.identifyDelayMs ?? 150;
 
     /** @type {import("@reticulum/core").Identity|null} */
@@ -245,6 +301,19 @@ export class WorkClient {
    */
   async connect() {
     const { UnknownIdentityError } = await import("@reticulum/core");
+    // RNS 1.6 destinations may require a stamped link request: the ephemeral
+    // X25519 key is mined against `dest_hash ‖ sig-pub` (one keypair per
+    // trial, so this is slow even with the fast engine). The core default of
+    // 15 s aborts legitimate mining on slow devices; give it the configured
+    // budget instead. The static is read through the class by Link.initiate,
+    // so it must be set on the constructor, not the instance.
+    const TransportClass =
+      /** @type {typeof import("@reticulum/core/src/transport/transport.js").TransportCore} */ (
+        this.rns.transport.constructor
+      );
+    TransportClass.LINK_STAMP_TIMEOUT = Math.ceil(
+      this.linkStampTimeoutMs / 1000,
+    );
     try {
       this.remoteIdentity = await this.rns.transport.recallOrSolicitIdentity(
         this.targetHash,
@@ -262,7 +331,10 @@ export class WorkClient {
 
     try {
       await this.#openLink();
-    } catch {
+    } catch (err) {
+      // A stamp-mining timeout must not trigger the stale-path retry below:
+      // re-mining against the same announced cost only doubles the wait.
+      if (err instanceof StampTimeoutError) throw err;
       // Stale cached path: solicit a fresh one and retry once.
       await this.#solicitPath();
       await this.#openLink();
@@ -280,7 +352,23 @@ export class WorkClient {
       this.remoteIdentity,
       this.rns,
     );
-    this.link = await dest.createLink();
+    try {
+      this.link = await dest.createLink();
+    } catch (err) {
+      // RNS 1.6.2 responders reject unstamped or under-stamped link requests,
+      // so the dominant connect failure against elevated `link_cost` nodes is
+      // the mining budget running out (Link.STAMP_FAILURE). Name the cost and
+      // the remedies instead of surfacing the raw internal error.
+      if (err instanceof Error && err.message.includes("STAMP_FAILURE")) {
+        const announced = await this.rns.transport
+          .recallLinkCost(this.targetHash)
+          .catch(() => null);
+        throw new StampTimeoutError(
+          stampFailureMessage(announced, this.linkStampTimeoutMs),
+        );
+      }
+      throw err;
+    }
     this.link.bz2 = this.rns.bz2Module;
     await this.link.identify(this.identity);
     await new Promise((resolve) => setTimeout(resolve, this.identifyDelayMs));
