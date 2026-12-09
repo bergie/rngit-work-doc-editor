@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
 ### Changed
 
 - Update `@reticulum/core` and `@reticulum/node` to 0.11.0, aligning with the RNS 1.6.2 enforcement rollout: `ALWAYS_STAMP_LINK_REQUESTS` is now on (a link request is stamped even when the destination announced no explicit cost — unstamped requests are rejected by enforcing responders, which previously surfaced as a silent link-establishment timeout), and stamp validation/enforcement defaults match upstream.
